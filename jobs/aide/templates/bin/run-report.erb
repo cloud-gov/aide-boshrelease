@@ -22,16 +22,13 @@ echo "=============================================" >> ${LOGFILE}
 
 # report has lines like:
 #           Added entries:     74
-added=$(grep 'Added entries:' report.txt | awk '{ print $3 }')
-if [[ -z "${added}" ]]; then
-    added=0
-fi
 removed=$(grep 'Removed entries:' report.txt | awk '{ print $3 }')
 if [[ -z "${removed}" ]]; then
     removed=0
 fi
 
-# Call the calculate_changes function
+# Call the calculate_added and calculate_changes functions
+added=$(calculate_added "$LOGFILE")
 changed=$(calculate_changes "$LOGFILE")
 
 # Add what was reported to Prometheus to the logs

@@ -38,6 +38,9 @@ There are a subset of files and conditions which are ignored when an `aide --che
 
 To test the function which calculates the number of changes, execute the file `jobs/aide/templates/bin/test-calculate-changes.sh` which should be located in the same folder is `calculate-changes`.  The output should be similar to:
 
+`calculate_added` (also in `calculate-changes`) filters the `Added entries` count the same way. It ignores only the Nessus agent's CPU limit drop-in (`/etc/systemd/system.control`, `/etc/systemd/system.control/nessusagent.service.d` and `.../50-CPUQuota.conf`), and only while the `.conf` contains just `[Service]` and a single `CPUQuota=<n>%` line. The agent creates it after the post-deploy baseline, so it would otherwise alert on every new VM. Scenarios 12-16 cover this.
+
+
 ```bash
 ./test-calculate-changes
 Running calculate_changes tests...

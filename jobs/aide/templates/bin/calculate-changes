@@ -268,3 +268,82 @@ calculate_changes() {
     # Return the changed value
     echo "$changed"
 }
+
+# Number of added entries that should alert. The Nessus agent creates a
+# CPUQuota systemd drop-in some time after the AIDE baseline is taken (the
+# aide post-deploy runs before nessusd finishes initializing), so those three
+# entries are skipped. The drop-in is only skipped while it contains nothing
+# but a [Service] header and a single CPUQuota=<n>% setting.
+calculate_added() {
+    local LOGFILE=$1
+    local REPORT_FILE=${2:-"report.txt"}
+    local TEST_MODE=${3:-"false"}
+    local TEST_FILES_DIR=${4:-""}
+
+    local control_dir="/etc/systemd/system.control"
+    if [ "$TEST_MODE" = "true" ] && [ -n "$TEST_FILES_DIR" ]; then
+        control_dir="${TEST_FILES_DIR}/system.control"
+    fi
+    local dropin_dir="${control_dir}/nessusagent.service.d"
+    local dropin_file="${dropin_dir}/50-CPUQuota.conf"
+
+    local added_entries=$(grep "Added entries:" "$REPORT_FILE" | grep -v "^Added entries:$" | awk '{print $3}')
+    echo "Calculating added entries for Prometheus..." >> ${LOGFILE}
+    echo "Added entries found by aide --check: ${added_entries}" >> ${LOGFILE}
+
+    if [ -z "$added_entries" ] || ! [[ "$added_entries" =~ ^[0-9]+$ ]]; then
+        echo "Error: Could not extract valid number of added entries" >> ${LOGFILE}
+        echo 0
+        return
+    fi
+    if [ "$added_entries" -eq 0 ]; then
+        echo 0
+        return
+    fi
+
+    local added_lines=$(awk '
+        /^Added entries:$/ { in_section = 1; next }
+        in_section && /^-+$/ { dashes++; if (dashes == 2) exit; next }
+        in_section && dashes == 1 && NF { print }
+    ' "$REPORT_FILE")
+
+    # Only skip the drop-in file when its content is exactly what nessusd writes
+    local dropin_ok=false
+    if [ -f "$dropin_file" ]; then
+        local dropin_content=$(grep -vE '^[[:space:]]*(#.*)?$' "$dropin_file" | sed 's/[[:space:]]*$//')
+        if [ "$(echo "$dropin_content" | sed -n 1p)" = "[Service]" ] \
+            && [[ "$(echo "$dropin_content" | sed -n 2p)" =~ ^CPUQuota=[0-9]+%$ ]] \
+            && [ "$(echo "$dropin_content" | wc -l)" -eq 2 ]; then
+            dropin_ok=true
+        else
+            echo "Not ignoring $dropin_file: unexpected content" >> ${LOGFILE}
+        fi
+    else
+        echo "Not ignoring $dropin_file: file missing" >> ${LOGFILE}
+    fi
+
+    local ignored=0
+    local line type path
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        if [[ "$line" =~ ^([df])\++:\ (.*)$ ]]; then
+            type="${BASH_REMATCH[1]}"
+            path="${BASH_REMATCH[2]}"
+        else
+            continue
+        fi
+        if [ "$type" = "d" ] && { [ "$path" = "$control_dir" ] || [ "$path" = "$dropin_dir" ]; }; then
+            echo "Ignoring added directory: $path" >> ${LOGFILE}
+            ignored=$((ignored + 1))
+        elif [ "$type" = "f" ] && [ "$path" = "$dropin_file" ] && [ "$dropin_ok" = true ]; then
+            echo "Ignoring added file: $path (expected nessus agent CPUQuota drop-in)" >> ${LOGFILE}
+            ignored=$((ignored + 1))
+        fi
+    done <<< "$added_lines"
+
+    local added=$((added_entries - ignored))
+    if [ "$added" -lt 0 ]; then
+        added=0
+    fi
+    echo "$added"
+}

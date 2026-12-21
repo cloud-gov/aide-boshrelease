@@ -430,6 +430,150 @@ EOF
 }
 
 
+# ######################################################################################
+# Helpers for calculate_added scenarios (Nessus CPUQuota systemd drop-in)
+# ######################################################################################
+
+write_added_report() {
+    local scenario_dir=$1
+    local count=$2
+    shift 2
+    {
+        echo "Summary:"
+        echo "  Total number of entries:      77468"
+        echo "  Added entries:                ${count}"
+        echo "  Removed entries:              0"
+        echo "  Changed entries:              1"
+        echo ""
+        echo "---------------------------------------------------"
+        echo "Added entries:"
+        echo "---------------------------------------------------"
+        echo ""
+        for line in "$@"; do
+            echo "$line"
+        done
+        echo ""
+        echo "---------------------------------------------------"
+        echo "Changed entries:"
+        echo "---------------------------------------------------"
+        echo ""
+        echo "d = ...    n : ${scenario_dir}"
+        echo ""
+        echo "---------------------------------------------------"
+    } > "${scenario_dir}/report.txt"
+}
+
+write_nessus_dropin() {
+    local scenario_dir=$1
+    local content=$2
+    mkdir -p "${scenario_dir}/system.control/nessusagent.service.d"
+    printf '%s\n' "$content" > "${scenario_dir}/system.control/nessusagent.service.d/50-CPUQuota.conf"
+}
+
+NESSUS_DROPIN='# This is a drop-in unit file extension, created via "systemctl set-property"
+# or an equivalent operation. Do not edit.
+[Service]
+CPUQuota=60%'
+
+# ######################################################################################
+# Scenario 12: only the Nessus CPUQuota drop-in entries were added -> 0
+# ######################################################################################
+test_scenario_12() {
+    local scenario="scenario12_nessus_dropin_only"
+    create_test_scenario "$scenario"
+    local scenario_dir="${TEST_DIR}/${scenario}"
+    local log_file="${scenario_dir}/test.log"
+
+    write_nessus_dropin "$scenario_dir" "$NESSUS_DROPIN"
+    write_added_report "$scenario_dir" 3 \
+        "d++++++++++++: ${scenario_dir}/system.control" \
+        "d++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d" \
+        "f++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d/50-CPUQuota.conf"
+
+    local result=$(calculate_added "$log_file" "${scenario_dir}/report.txt" "true" "$scenario_dir")
+    check_test_result "Scenario 12: nessus CPUQuota drop-in only" "$result" "0" "$log_file"
+}
+
+# ######################################################################################
+# Scenario 13: Nessus drop-in plus an unrelated added file -> 1
+# ######################################################################################
+test_scenario_13() {
+    local scenario="scenario13_nessus_dropin_plus_other"
+    create_test_scenario "$scenario"
+    local scenario_dir="${TEST_DIR}/${scenario}"
+    local log_file="${scenario_dir}/test.log"
+
+    write_nessus_dropin "$scenario_dir" "$NESSUS_DROPIN"
+    write_added_report "$scenario_dir" 4 \
+        "d++++++++++++: ${scenario_dir}/system.control" \
+        "d++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d" \
+        "f++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d/50-CPUQuota.conf" \
+        "f++++++++++++: ${scenario_dir}/evil.sh"
+
+    local result=$(calculate_added "$log_file" "${scenario_dir}/report.txt" "true" "$scenario_dir")
+    check_test_result "Scenario 13: nessus drop-in plus unrelated added file" "$result" "1" "$log_file"
+}
+
+# ######################################################################################
+# Scenario 14: drop-in has unexpected content -> the file is counted (1)
+# ######################################################################################
+test_scenario_14() {
+    local scenario="scenario14_nessus_dropin_bad_content"
+    create_test_scenario "$scenario"
+    local scenario_dir="${TEST_DIR}/${scenario}"
+    local log_file="${scenario_dir}/test.log"
+
+    write_nessus_dropin "$scenario_dir" '[Service]
+CPUQuota=60%
+ExecStartPre=/tmp/evil.sh'
+    write_added_report "$scenario_dir" 3 \
+        "d++++++++++++: ${scenario_dir}/system.control" \
+        "d++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d" \
+        "f++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d/50-CPUQuota.conf"
+
+    local result=$(calculate_added "$log_file" "${scenario_dir}/report.txt" "true" "$scenario_dir")
+    check_test_result "Scenario 14: nessus drop-in with unexpected content" "$result" "1" "$log_file"
+}
+
+# ######################################################################################
+# Scenario 15: drop-in reported but missing on disk -> the file is counted (1)
+# ######################################################################################
+test_scenario_15() {
+    local scenario="scenario15_nessus_dropin_missing"
+    create_test_scenario "$scenario"
+    local scenario_dir="${TEST_DIR}/${scenario}"
+    local log_file="${scenario_dir}/test.log"
+
+    write_added_report "$scenario_dir" 3 \
+        "d++++++++++++: ${scenario_dir}/system.control" \
+        "d++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d" \
+        "f++++++++++++: ${scenario_dir}/system.control/nessusagent.service.d/50-CPUQuota.conf"
+
+    local result=$(calculate_added "$log_file" "${scenario_dir}/report.txt" "true" "$scenario_dir")
+    check_test_result "Scenario 15: nessus drop-in missing on disk" "$result" "1" "$log_file"
+}
+
+# ######################################################################################
+# Scenario 16: a different unit's drop-in under system.control -> counted
+# ######################################################################################
+test_scenario_16() {
+    local scenario="scenario16_other_unit_dropin"
+    create_test_scenario "$scenario"
+    local scenario_dir="${TEST_DIR}/${scenario}"
+    local log_file="${scenario_dir}/test.log"
+
+    mkdir -p "${scenario_dir}/system.control/sshd.service.d"
+    printf '[Service]\nCPUQuota=60%%\n' > "${scenario_dir}/system.control/sshd.service.d/50-CPUQuota.conf"
+    write_added_report "$scenario_dir" 3 \
+        "d++++++++++++: ${scenario_dir}/system.control" \
+        "d++++++++++++: ${scenario_dir}/system.control/sshd.service.d" \
+        "f++++++++++++: ${scenario_dir}/system.control/sshd.service.d/50-CPUQuota.conf"
+
+    local result=$(calculate_added "$log_file" "${scenario_dir}/report.txt" "true" "$scenario_dir")
+    check_test_result "Scenario 16: other unit drop-in still counted" "$result" "2" "$log_file"
+}
+
+
 # Function to print test summary
 print_test_summary() {
     echo ""
@@ -479,6 +623,16 @@ main() {
     test_scenario_10
     echo ""
     test_scenario_11
+    echo ""
+    test_scenario_12
+    echo ""
+    test_scenario_13
+    echo ""
+    test_scenario_14
+    echo ""
+    test_scenario_15
+    echo ""
+    test_scenario_16
     
     # Print summary
     print_test_summary
